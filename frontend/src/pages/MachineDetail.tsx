@@ -1,5 +1,5 @@
-import { useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
+import { useEffect, useState } from 'react'
+import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import Card from '../components/Card'
 import Badge from '../components/Badge'
 import Button from '../components/Button'
@@ -410,6 +410,17 @@ export default function MachineDetail() {
   const [injectMessage, setInjectMessage] = useState<string | null>(null)
 
   const machine = machineApi.data
+  const location = useLocation()
+  const machineLoaded = Boolean(machine)
+  // Deep link from the demo guide: jump straight to the fault-injection controls.
+  useEffect(() => {
+    if (!machineLoaded || location.hash !== '#demo-controls') return
+    // Charts above the controls render asynchronously and push them down, so
+    // re-align a few times while the page settles.
+    const jump = () => document.getElementById('demo-controls')?.scrollIntoView({ block: 'center' })
+    const timers = [0, 400, 1200, 2500].map((ms) => window.setTimeout(jump, ms))
+    return () => timers.forEach((id) => window.clearTimeout(id))
+  }, [machineLoaded, location.hash])
   const workOrders = workOrdersApi.data ?? []
   const series = seriesApi.data?.series ?? {}
   const machineAlarms = (alarmsApi.data ?? []).filter((a) => a.machine_id === id).slice(0, 8)
@@ -751,7 +762,7 @@ export default function MachineDetail() {
             )}
           </Card>
         </div>
-        <div className="col-span-2">
+        <div className="col-span-2 scroll-mt-4" id="demo-controls">
           <Card title={t('machine.demoControls')} subtitle={t('machine.demoControlsSub')}>
             <div className="grid grid-cols-2 gap-2">
               {(INJECT_SCENARIOS_BY_TYPE[machine.type] ?? DEFAULT_INJECT_SCENARIOS).map((sc) => (

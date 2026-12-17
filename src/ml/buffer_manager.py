@@ -9,6 +9,7 @@ import polars as pl
 
 from src.data_generator.machines import MACHINE_CONFIGS
 from src.ml.feature_engineering import compute_features
+from src.ml.health_index import HealthIndexEstimator, estimate_phase
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,7 @@ def prefill_buffers_from_stream(r, buffers: dict, stream_key: str, max_events: i
         logger.warning(f"Redis stream prefill failed: {exc}")
         return 0
     count = 0
+    estimators: dict[str, HealthIndexEstimator] = {}
     for _event_id, fields in reversed(events):
         try:
             payload_raw = fields.get(b"payload", b"{}")
@@ -119,9 +121,16 @@ def prefill_buffers_from_stream(r, buffers: dict, stream_key: str, max_events: i
             continue
         if payload.get("upstream_effect", False):
             continue
-        phase = payload.get("phase", "HEALTHY")
-        if phase in ("ANOMALY", "FAILED", "IDLE", "CALIBRATING", "CANARY_EVENT"):
+        # Calibration keeps only readings the plant itself would call healthy:
+        # running, and with an observable health index in the healthy zone.
+        for key in ("degradation_level", "operational_seconds", "phase"):
+            payload.pop(key, None)
+        est = estimators.setdefault(machine_id, HealthIndexEstimator(MACHINE_CONFIGS.get(machine_id)))
+        hi = est.update(payload.get("sensor_name", ""), payload.get("value"))
+        phase = estimate_phase(hi, payload.get("machine_status") == "TRIPPED")
+        if phase != "HEALTHY" or payload.get("event_type") == "CANARY":
             continue
+        payload["phase"] = phase
         ts_raw = fields.get(b"timestamp", b"")
         payload["timestamp"] = ts_raw.decode() if isinstance(ts_raw, bytes) else str(ts_raw)
         buffers[machine_id].append(payload)

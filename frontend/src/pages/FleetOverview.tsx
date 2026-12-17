@@ -6,6 +6,7 @@ import Button from '../components/Button'
 import Header from '../components/Header'
 import Sparkline from '../components/Sparkline'
 import DonutChart from '../components/charts/DonutChart'
+import DemoGuide from '../components/DemoGuide'
 import MultiLineChart from '../components/charts/MultiLineChart'
 import type { LineSeriesData } from '../components/charts/MultiLineChart'
 import { PALETTE } from '../components/charts/palette'
@@ -13,7 +14,6 @@ import { useApi, useLiveSnapshot } from '../api/hooks'
 import { useI18n, type TranslationKey } from '../i18n'
 import type {
   FleetSummary,
-  HealthTrendPoint,
   MachineSummary,
   MachineTimeline,
   MhiHistoryResponse,
@@ -202,7 +202,6 @@ export default function FleetOverview() {
 
   const machinesApi = useApi<MachineSummary[]>('/machines', 15000)
   const summaryApi = useApi<FleetSummary>('/fleet/summary', 15000)
-  const trendApi = useApi<HealthTrendPoint[]>('/fleet/health-trend?hours=24', 60000)
   const mhiHistoryApi = useApi<MhiHistoryResponse>('/analytics/mhi-history?buckets=24', 60000)
   const { snapshot } = useLiveSnapshot()
 
@@ -236,7 +235,6 @@ export default function FleetOverview() {
   })
 
   const summary = summaryApi.data
-  const trend = trendApi.data ?? []
 
   // ── Fleet status donut slices — shape+text in legend (Task 3) ─────────────
   const donutSlices = useMemo(() => {
@@ -282,6 +280,14 @@ export default function FleetOverview() {
     [mhiMachines, mhiAllTs],
   )
 
+  // Zoom the MHI axis to the data: on a 0–100 axis a healthy fleet is a
+  // flat line glued to the top and real drift is invisible.
+  const mhiYMin = useMemo(() => {
+    const vals = mhiSeries.flatMap((s) => s.values).filter((v) => Number.isFinite(v))
+    if (vals.length === 0) return 0
+    return Math.max(0, Math.floor((Math.min(...vals) - 5) / 10) * 10)
+  }, [mhiSeries])
+
   if (machinesApi.error && machines.length === 0) {
     return (
       <div className="p-4">
@@ -305,6 +311,8 @@ export default function FleetOverview() {
   return (
     <div className="p-4">
       <Header title={t('fleet.title')} />
+
+      <DemoGuide />
 
       {/* 6 KPI tier cards — Online · Normal · Dikkat · Uyarı · Kritik · Bakımda (ISA-101: shape+colour+text) */}
       <div className="flex flex-wrap gap-3 mb-4">
@@ -419,7 +427,7 @@ export default function FleetOverview() {
               series={mhiSeries}
               ariaLabel={t('fleet.mhiTrend')}
               height={160}
-              yMin={0}
+              yMin={mhiYMin}
               yMax={100}
               formatValue={(v) => v.toFixed(0)}
             />
@@ -445,38 +453,6 @@ export default function FleetOverview() {
         </Card>
       )}
 
-      {/* Fleet Health Trend (aggregate legacy bar) */}
-      <Card title={t('fleet.healthTrend')} subtitle={t('fleet.healthTrendSub')} className="mb-4">
-        {trend.length === 0 ? (
-          <p className="text-text-tertiary text-xs py-6 text-center">{t('fleet.noHealthHistory')}</p>
-        ) : (
-          <>
-            <div className="flex items-end gap-0.5 h-24">
-              {trend.map((point) => {
-                const value = point.avg_health_score * 100
-                return (
-                  <div
-                    key={point.bucket}
-                    className="flex-1 rounded-t-sm transition-all duration-300"
-                    style={{
-                      height: `${Math.max(value, 2)}%`,
-                      // Aggregate trend is a metric, not an alarm — keep red
-                      // reserved: amber when the fleet mean dips, blue otherwise.
-                      backgroundColor: value < 70 ? '#ffd600' : '#60a5fa',
-                      opacity: 0.7,
-                    }}
-                    title={`${new Date(point.bucket).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} — MHI ${value.toFixed(0)}`}
-                  />
-                )
-              })}
-            </div>
-            <div className="flex justify-between text-[10px] text-text-tertiary mt-1">
-              <span>-24h</span>
-              <span>{t('fleet.now')}</span>
-            </div>
-          </>
-        )}
-      </Card>
 
       {/* Filters */}
       <div className="flex items-center gap-2 mb-3">

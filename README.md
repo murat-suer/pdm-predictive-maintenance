@@ -24,9 +24,15 @@ Most PdM demos draw random numbers and call them predictions. This project does 
   Arrhenius oil-oxidation, TEMA fouling and CEMA belt-tension models, with AR(1)
   noise matched to each sensor's physical inertia. Line A failures cascade load
   onto Line B.
-- **Honest ML discipline.** Purged k-fold cross-validation with embargo
-  (leak-proof temporal splits), split-conformal prediction intervals for RUL with
-  distribution-free coverage guarantees, an experimental physics-informed neural
+- **No ground truth on the live path.** The simulator knows each machine's true
+  degradation and phase; the ML and decision layers never see either. They work
+  from what a plant observes — sensor readings, OEM alarm limits, the PLC trip
+  signal — through an observable health index, and an offline harness scores
+  that estimate against the hidden truth (see *Measured against ground truth*).
+- **Honest ML discipline.** RUL accuracy is reported on a whole held-out failure
+  event (leave-last-event-out), never on near-duplicate windows of training
+  events; purged k-fold tooling with embargo for experiments; split-conformal
+  RUL intervals; an experimental physics-informed neural
   network (built and tested, not yet on the live inference path) whose loss
   enforces Weibull mean-life boundary conditions and RUL monotonicity, SHAP
   attributions computed per anomaly, and model cards with SHA256 artifact hashes.
@@ -125,7 +131,7 @@ the controls.
 ```bash
 # Backend
 pip install -e .[api,ml,test]
-pytest tests/unit -q            # 1,314 tests
+pytest tests/unit -q            # 1,324 tests
 ruff check src scripts tests
 
 # Frontend
@@ -156,8 +162,33 @@ src/
 frontend/             # React 19 + TypeScript + Tailwind dashboard
 alembic/              # schema migrations
 scripts/init_db.py    # idempotent DB initializer (hypertables, caggs, seeds)
-tests/unit/           # 1,314 tests across all layers
+tests/unit/           # 1,324 tests across all layers
 docs/                 # FMEA worksheets, O&M manuals, maintenance database
+```
+
+## Measured against ground truth
+
+`scripts/evaluate_observability.py` runs the physics simulation in-process at
+5,000× speed, feeds the ML side's health-index estimator only observable fields,
+and scores it against the simulator's hidden state. One run (seed 42, ~73,000
+readings, 6 failures):
+
+| What | Result |
+|---|---|
+| Rank correlation, observable health index vs true degradation | Spearman ρ = 0.935 |
+| Estimated phase matches true phase | 85 % of readings |
+| Failures preceded by a warning (estimate left HEALTHY) | 6 / 6, median lead time 125 h (simulated) |
+| RUL mean absolute error within 48 h of failure — observable estimate | 21.8 h |
+| — same Weibull estimate fed the hidden true degradation (former live path) | 11.1 h |
+| — naive baseline (half of characteristic life) | 50.9 h |
+
+The middle RUL row is the honest one. Until this was fixed, the live pipeline
+read the simulator's true degradation and phase, which roughly halved the RUL
+error the dashboard showed; the observable estimate is the number a real plant
+would get.
+
+```bash
+python scripts/evaluate_observability.py --seconds 300 --speed 5000 --out eval.json
 ```
 
 ## Simulated human oversight (EU AI Act note)
@@ -192,9 +223,13 @@ This is a portfolio system trained on simulated data — and it says so:
 - Weibull parameters come from IEEE 493 reliability tables (demo-scaled 0.2× so
   failures occur within days, not months); real equipment needs fitting against
   actual failure history.
-- Conformal RUL intervals carry their stated coverage guarantee only once enough
-  failure residuals accumulate; cold-start predictions fall back to a labelled
-  Weibull estimate (`method: weibull_fallback`).
+- Conformal RUL intervals are calibrated online from realised failures; their
+  empirical coverage has not yet been measured on held-out failures, so treat
+  the nominal 90 % as a target, not a guarantee. Cold-start predictions fall
+  back to a labelled Weibull estimate (`method: weibull_fallback`).
+- Weibull shape and scale come from IEEE 493 reliability tables, the same
+  published priors the simulator uses; fitting them to a plant's own failure
+  history is the production step.
 - Fault *classification* is a rule-based signature library (weighted
   sensor-threshold rules per machine type), not a learned classifier. It names a
   fault only above a confidence threshold and deliberately leaves ambiguous or

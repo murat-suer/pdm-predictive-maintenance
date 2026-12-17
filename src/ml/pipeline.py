@@ -11,8 +11,22 @@ import numpy as np
 from src.data_generator.machines import MACHINE_CONFIGS
 from src.ml.buffer_manager import extract_latest_features
 from src.ml.calibration import PipelineState
+from src.ml.health_index import HealthIndexEstimator, estimate_phase
 
 logger = logging.getLogger(__name__)
+
+# Keys only the simulator knows. They are evaluation ground truth, not inputs.
+SIMULATOR_ONLY_KEYS = ("degradation_level", "operational_seconds", "true_phase")
+
+_health_estimators: dict[str, HealthIndexEstimator] = {}
+
+
+def health_estimator(machine_id: str) -> HealthIndexEstimator:
+    est = _health_estimators.get(machine_id)
+    if est is None:
+        est = _health_estimators[machine_id] = HealthIndexEstimator(MACHINE_CONFIGS.get(machine_id))
+    return est
+
 
 # ─── PINN Integration Constants ─────────────────────────────────────────────
 # Threshold for model selection: use PINN when dataset has enough samples
@@ -355,13 +369,22 @@ def process_event(
     ts_raw = fields.get(b"timestamp", b"")
     payload["timestamp"] = ts_raw.decode() if isinstance(ts_raw, bytes) else str(ts_raw)
     machine_id = payload.get("machine_id", "")
-    phase = payload.get("phase", "HEALTHY")
+    # The ML side sees only what a plant would observe. Simulator ground truth
+    # must never reach it; drop it defensively even if an old producer sends it.
+    for key in SIMULATOR_ONLY_KEYS:
+        payload.pop(key, None)
     upstream = payload.get("upstream_effect", False)
-    if phase == "CANARY_EVENT":
+    if payload.get("event_type") == "CANARY":
         return
+    tripped = payload.get("machine_status") == "TRIPPED"
     if payload.get("present", True) is False:
+        payload["phase"] = estimate_phase(health_estimator(machine_id).value, tripped)
         _record_sensor_dropout(payload, r, machine_states)
         return
+    health_index = health_estimator(machine_id).update(payload.get("sensor_name", ""), payload.get("value"))
+    phase = estimate_phase(health_index, tripped)
+    payload["phase"] = phase
+    payload["health_index"] = health_index
     if phase == "FAILED" and machine_id in machine_states:
         prev_phase = machine_states[machine_id].get("last_phase")
         if prev_phase != "FAILED":
@@ -408,9 +431,7 @@ def process_event(
                             features=features,
                             phase=phase,
                             emergency_stop_count=machine_state.get("emergency_stop_count", 0),
-                            degradation_level=_machine_degradation(
-                                payload, buffers.get(machine_id, [])
-                            ),
+                            health_index=health_index,
                         )
                         remember_rul_prediction(machine_state, rul_result, timestamp)
                     except Exception as exc:
@@ -429,25 +450,6 @@ def process_event(
                         machine_id, phase, payload, det_result, rul_result,
                         mhi_calc, buffers, machine_state,
                     )
-
-
-def _machine_degradation(payload: dict, buffer: list) -> float | None:
-    """Machine-level degradation: the worst sensor in the recent window.
-
-    Payload degradation is PER-SENSOR (each event is one reading); using it
-    directly made RUL flicker between the healthy and the failing sensor's
-    estimate. A machine fails by its worst component, so the binding level
-    is the max over the last few readings (~all sensors at 5/machine).
-    """
-    levels = [
-        r.get("degradation_level")
-        for r in buffer[-25:]
-        if r.get("degradation_level") is not None
-    ]
-    current = payload.get("degradation_level")
-    if current is not None:
-        levels.append(current)
-    return max(levels) if levels else None
 
 
 def _persist_and_publish_anomaly(

@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import sys
+import time
 from datetime import UTC, datetime
 
 logging.basicConfig(
@@ -23,6 +24,9 @@ logger = logging.getLogger(__name__)
 STREAM_KEY = "sensor_data_stream"
 STREAM_MAXLEN = 50_000
 DB_FLUSH_BATCH = 200
+# Also flush on time: at demo speed 200 readings take minutes, and until the
+# first flush the dashboard shows every machine as offline.
+DB_FLUSH_INTERVAL_S = 5.0
 
 
 class ReadingSink:
@@ -32,6 +36,7 @@ class ReadingSink:
         self._redis = redis_client
         self._session_factory = session_factory
         self._db_batch: list[dict] = []
+        self._last_flush = time.monotonic()
 
     async def __call__(self, readings) -> None:
         for reading in readings:
@@ -39,8 +44,10 @@ class ReadingSink:
                 "machine_id": reading.machine_id,
                 "sensor_name": reading.sensor_name,
                 "value": reading.value,
-                "phase": reading.phase,
-                "degradation_level": reading.degradation_level,
+                # Only what a plant observes: the reading and the PLC run/trip
+                # status. True phase and degradation stay in the simulator
+                # (and in sensor_reading.machine_phase for offline scoring).
+                "machine_status": "TRIPPED" if reading.phase == "FAILED" else "RUNNING",
                 "upstream_effect": False,
                 "present": reading.present,
             }
@@ -68,7 +75,10 @@ class ReadingSink:
                 }
             )
 
-        if len(self._db_batch) >= DB_FLUSH_BATCH:
+        if len(self._db_batch) >= DB_FLUSH_BATCH or (
+            self._db_batch and time.monotonic() - self._last_flush >= DB_FLUSH_INTERVAL_S
+        ):
+            self._last_flush = time.monotonic()
             await asyncio.to_thread(self.flush)
 
     def flush(self) -> None:
