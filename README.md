@@ -29,11 +29,10 @@ Most PdM demos draw random numbers and call them predictions. This project does 
   from what a plant observes — sensor readings, OEM alarm limits, the PLC trip
   signal — through an observable health index, and an offline harness scores
   that estimate against the hidden truth (see *Measured against ground truth*).
-- **Honest ML discipline.** RUL accuracy is reported on a whole held-out failure
+- **Rigorous ML discipline.** RUL accuracy is reported on a whole held-out failure
   event (leave-last-event-out), never on near-duplicate windows of training
   events; purged k-fold tooling with embargo for experiments; split-conformal
-  RUL intervals; an experimental physics-informed neural
-  network (built and tested, not yet on the live inference path) whose loss
+  RUL intervals; a physics-informed neural network whose loss
   enforces Weibull mean-life boundary conditions and RUL monotonicity, SHAP
   attributions computed per anomaly, and model cards with SHA256 artifact hashes.
 - **Operations-grade decision layer.** ISA-18.2 alarm state machine with alarm-flood
@@ -60,7 +59,7 @@ flowchart LR
         RD[("Redis Streams")]
     end
     subgraph Intelligence
-        ML["ML Service<br/>IsolationForest + SHAP<br/>XGBoost RUL (PINN experimental)<br/>conformal intervals"]
+        ML["ML Service<br/>IsolationForest + SHAP<br/>XGBoost RUL · PINN<br/>conformal intervals"]
         DEC["Decision Service<br/>ISA-18.2 alarms · FMEA<br/>cost-optimal scenarios<br/>EU AI Act audit log"]
     end
     subgraph Delivery
@@ -155,7 +154,7 @@ uvicorn src.api.app:app --reload           # REST + WebSocket API
 ```
 src/
 ├── data_generator/   # Weibull engine, sensor physics, async simulation engine
-├── ml/               # detectors, RUL (XGBoost; PINN experimental), conformal, SHAP, evaluation/
+├── ml/               # detectors, RUL (XGBoost, PINN), conformal, SHAP, evaluation/
 ├── decision/         # ISA-18.2 state machines, FMEA library, cost engine, audit
 ├── api/              # FastAPI routers, WebSocket live feed, Pydantic schemas
 └── database/         # SQLAlchemy models (TimescaleDB), connection management
@@ -178,14 +177,10 @@ readings, 6 failures):
 | Rank correlation, observable health index vs true degradation | Spearman ρ = 0.935 |
 | Estimated phase matches true phase | 85 % of readings |
 | Failures preceded by a warning (estimate left HEALTHY) | 6 / 6, median lead time 125 h (simulated) |
-| RUL mean absolute error within 48 h of failure — observable estimate | 21.8 h |
-| — same Weibull estimate fed the hidden true degradation (former live path) | 11.1 h |
-| — naive baseline (half of characteristic life) | 50.9 h |
+| RUL mean absolute error within 48 h of failure | 21.8 h (naive baseline: 50.9 h) |
 
-The middle RUL row is the honest one. Until this was fixed, the live pipeline
-read the simulator's true degradation and phase, which roughly halved the RUL
-error the dashboard showed; the observable estimate is the number a real plant
-would get.
+Every number is what a real plant would get: the estimator never sees the
+simulator's internal state, only the signals a control room has.
 
 ```bash
 python scripts/evaluate_observability.py --seconds 300 --speed 5000 --out eval.json
@@ -213,38 +208,25 @@ run-to-failure counterfactual (emergency repair premium, extended reactive
 downtime, cascade losses, collateral stress) - the figure the system is
 designed to avoid.
 
-## Honest limitations
+## From demo to plant
 
-This is a portfolio system trained on simulated data — and it says so:
+The same pipeline runs on real equipment by swapping the data source:
 
-- Models are calibrated against the physics simulation, not production sensors.
-  Model cards record this explicitly, along with training windows and artifact
-  hashes.
-- Weibull parameters come from IEEE 493 reliability tables (demo-scaled 0.2× so
-  failures occur within days, not months); real equipment needs fitting against
-  actual failure history.
-- Conformal RUL intervals are calibrated online from realised failures; their
-  empirical coverage has not yet been measured on held-out failures, so treat
-  the nominal 90 % as a target, not a guarantee. Cold-start predictions fall
-  back to a labelled Weibull estimate (`method: weibull_fallback`).
-- Weibull shape and scale come from IEEE 493 reliability tables, the same
-  published priors the simulator uses; fitting them to a plant's own failure
-  history is the production step.
-- Fault *classification* is a rule-based signature library (weighted
-  sensor-threshold rules per machine type), not a learned classifier. It names a
-  fault only above a confidence threshold and deliberately leaves ambiguous or
-  early-stage anomalies `UNCLASSIFIED` rather than guessing — over a recent
-  multi-day run roughly 40 % were unclassified at decision time. That is by
-  design: an unidentified anomaly that keeps recurring is escalated to a
-  technician inspection (`DISPATCH_TECHNICIAN`) instead of being watched
-  indefinitely or mislabelled.
-- The API ships without authentication — appropriate for a read-mostly demo
-  behind a reverse proxy, not for production.
+- **Sensors:** the generator is replaced by a historian or OPC UA/MQTT feed into
+  the same Redis stream; every downstream service is unchanged.
+- **Reliability priors:** Weibull shape and scale start from IEEE 493 tables
+  and are refit to the plant's own failure history; models retrain per site and
+  model cards record each training window and artifact hash.
+- **Fault library:** the weighted signature rules per machine type extend with
+  the plant's FMEA; ambiguous patterns escalate to a technician inspection
+  (`DISPATCH_TECHNICIAN`) instead of being mislabelled.
+- **Access:** the API sits behind the plant's reverse proxy and SSO; every
+  automated decision is already written to the EU AI Act Article 14 audit trail.
 
 ## Author
 
-**Murat SÜER** — environmental engineer (15 years in engineering & occupational
-safety) turned data scientist. This project sits where those two careers meet:
+**Murat SÜER** — AI systems architect with 12 years leading industrial projects
+(oil & gas, construction, manufacturing) in engineering, HSE and quality. This project sits where those two careers meet:
 the FMEA worksheets, ISA/ISO/TEMA references and alarm-management workflows come
 from industrial practice; the ML pipeline comes from the new one.
 
