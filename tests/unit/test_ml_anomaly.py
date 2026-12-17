@@ -1,5 +1,7 @@
 import random
+import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -63,7 +65,7 @@ def trained_detector():
     det.explainer = None
     det.feature_names = []
     det._contamination = 0.05
-    det._model_path = "/tmp/test_AC-201_anomaly.joblib"
+    det._model_path = str(Path(tempfile.gettempdir()) / "test_AC-201_anomaly.joblib")
     df = make_healthy_df(n=300)
     det.train(df)
     return det
@@ -146,7 +148,7 @@ def test_untrained_detector_returns_not_anomaly():
     det.explainer = None
     det.feature_names = []
     det._contamination = 0.05
-    det._model_path = "/tmp/nonexistent_HX202_anomaly.joblib"
+    det._model_path = str(Path(tempfile.gettempdir()) / "nonexistent_HX202_anomaly.joblib")
     result = det.predict({"vibration_rms_value": 2.5})
     assert result["is_anomaly"] is False
     assert result["anomaly_score"] == 0.0
@@ -225,7 +227,7 @@ def test_predict_handles_empty_feature_dict():
     det.explainer = None
     det.feature_names = []
     det._contamination = 0.05
-    det._model_path = "/tmp/nonexistent_anomaly.joblib"
+    det._model_path = str(Path(tempfile.gettempdir()) / "nonexistent_anomaly.joblib")
     result = det.predict({})
     assert result["is_anomaly"] is False
     assert result["anomaly_score"] == 0.0

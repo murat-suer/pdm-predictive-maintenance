@@ -139,6 +139,7 @@ def _training_signature(
 def compute_rul_holdout_metrics(
     X: np.ndarray,
     y: np.ndarray,
+    groups: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute held-out MAE and RMSE for a RUL predictor via a temporal split.
 
@@ -168,6 +169,8 @@ def compute_rul_holdout_metrics(
         ``reason``             — str | None, non-None only when status != "measured".
     """
     n = len(X)
+    if groups is not None and len(groups) == n:
+        return _leave_last_event_out(X, y, np.asarray(groups))
     if n < _MIN_SAMPLES_FOR_HOLDOUT:
         return {
             "status": "insufficient_samples",
@@ -222,6 +225,46 @@ def compute_rul_holdout_metrics(
             "holdout_n_train": None,
             "split_method": "temporal_80_20",
         }
+
+
+def _leave_last_event_out(X: np.ndarray, y: np.ndarray, groups: np.ndarray) -> dict[str, Any]:
+    """Hold out the most recent failure event entirely.
+
+    Windows of one event are near-duplicates of each other, so any row-level
+    split puts copies of training rows into the test set. Holding out a whole
+    event (the latest one, so the test is also in the future of training) is
+    the honest out-of-sample number.
+    """
+    method = "leave_last_event_out"
+    order = list(dict.fromkeys(groups.tolist()))  # events in time order
+    blank = {"holdout_mae_hours": None, "holdout_rmse_hours": None,
+             "holdout_n_test": None, "holdout_n_train": None, "split_method": method}
+    if len(order) < 2:
+        return {"status": "insufficient_events",
+                "reason": f"need >= 2 failure events, got {len(order)}", **blank}
+    test_mask = groups == order[-1]
+    if test_mask.sum() < 10 or (~test_mask).sum() < 10:
+        return {"status": "insufficient_samples",
+                "reason": "need >= 10 rows in each of train and held-out event", **blank}
+    from xgboost import XGBRegressor
+    try:
+        model = XGBRegressor(n_estimators=100, max_depth=4, learning_rate=0.05,
+                             subsample=0.8, random_state=42, n_jobs=2)
+        model.fit(X[~test_mask], y[~test_mask])
+        residuals = y[test_mask] - model.predict(X[test_mask])
+        return {
+            "status": "measured",
+            "reason": None,
+            "holdout_mae_hours": round(float(np.mean(np.abs(residuals))), 4),
+            "holdout_rmse_hours": round(float(np.sqrt(np.mean(residuals ** 2))), 4),
+            "holdout_n_test": int(test_mask.sum()),
+            "holdout_n_train": int((~test_mask).sum()),
+            "holdout_n_events_train": len(order) - 1,
+            "split_method": method,
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("RUL holdout metric computation failed: %s", exc)
+        return {"status": "computation_error", "reason": f"{type(exc).__name__}: {exc}", **blank}
 
 
 def _unmeasured_metrics(model_kind: str) -> dict[str, Any]:

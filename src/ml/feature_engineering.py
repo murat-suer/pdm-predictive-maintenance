@@ -58,6 +58,14 @@ def compute_features(raw_df: pl.DataFrame, machine_profile: dict | None = None) 
         aggregate_function="first",
     ).sort("timestamp")
 
+    # Sensors report asynchronously (each on its own schedule), so after the
+    # pivot every row holds one fresh reading and nulls elsewhere. Carry each
+    # sensor's last known value forward (sample-and-hold), as a historian
+    # would; otherwise the live feature row is mostly null while training
+    # rows are complete, and the detector cannot see a drifting sensor.
+    present = [s for s in sensors if s in pivoted.columns]
+    pivoted = pivoted.with_columns([pl.col(s).forward_fill() for s in present])
+
     result = pivoted.clone()
 
     for sensor in sensors:
@@ -153,16 +161,20 @@ def _add_physical_features(result: pl.DataFrame, machine_profile: dict) -> pl.Da
     return result
 
 
+Z_CLIP = 10.0
+
+
 def _safe_z_score(col_name: str, window: int) -> pl.Expr:
     """
     Compute z-score = (value - rolling_mean) / rolling_std.
-    Returns 0.0 when rolling_std is 0 or null.
+    Clipped to +/-Z_CLIP: a near-constant window (e.g. held values) would
+    otherwise divide by ~0 and emit values in the billions.
     """
     val = pl.col(col_name)
     mu = val.rolling_mean(window_size=window, min_samples=1).shift(1)
     std = val.rolling_std(window_size=window, min_samples=2).shift(1).fill_null(1e-10)
     safe_std = pl.when(std < 1e-10).then(pl.lit(1e-10)).otherwise(std)
-    return (val - mu) / safe_std
+    return ((val - mu) / safe_std).clip(-Z_CLIP, Z_CLIP)
 
 
 def get_feature_names(sensor_names: list) -> list:

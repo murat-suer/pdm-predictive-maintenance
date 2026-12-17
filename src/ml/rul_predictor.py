@@ -13,6 +13,30 @@ from src.ml.model_store import get_model_store
 logger = logging.getLogger(__name__)
 
 
+
+MAX_TRAINING_EVENTS = 10
+
+
+def failure_events(phase_rows) -> list[tuple]:
+    """Failure onsets from (timestamp, machine_phase) rows in time order.
+
+    Returns ``[(onset_time, previous_event_end_or_None), ...]``: the onset is
+    the first FAILED reading after a non-FAILED one; the second element is the
+    last FAILED reading of the previous event, which bounds how far back the
+    next training window may reach.
+    """
+    events = []
+    prev_failed = False
+    last_failed_ts = None
+    for ts, phase in phase_rows:
+        failed = phase == "FAILED"
+        if failed and not prev_failed:
+            events.append((ts, last_failed_ts))
+        if failed:
+            last_failed_ts = ts
+        prev_failed = failed
+    return events
+
 class RULPredictor:
     def __init__(
         self,
@@ -26,6 +50,7 @@ class RULPredictor:
         target_endpoint_hours: float | None = None,
         n_ticks_to_endpoint: int = 10,
     ):
+        self.training_groups = None  # failure-event id per training row
         if mode not in ("single", "voting"):
             raise ValueError(f"mode must be 'single' or 'voting', got {mode!r}")
         if n_ticks_to_endpoint < 1:
@@ -85,7 +110,10 @@ class RULPredictor:
 
         # Compute held-out metrics BEFORE fitting the production model so
         # the evaluation fit is independent of the final artefact.
-        holdout_metrics = compute_rul_holdout_metrics(X, y)
+        groups = getattr(self, "training_groups", None)
+        if groups is not None and len(groups) != len(X):
+            groups = None
+        holdout_metrics = compute_rul_holdout_metrics(X, y, groups=groups)
         if holdout_metrics["status"] == "measured":
             logger.info(
                 "[ML] RUL holdout eval: %s  MAE=%.2f h  RMSE=%.2f h  (n_test=%d)",
@@ -125,16 +153,22 @@ class RULPredictor:
         features: dict,
         phase: str,
         emergency_stop_count: int = 0,
-        degradation_level: float | None = None,
+        health_index: float | None = None,
     ) -> dict | None:
+        """Predict RUL from observable inputs only.
+
+        ``phase`` is the *estimated* phase (health-index zones + PLC trip
+        status) and ``health_index`` the observable condition estimate from
+        ``src.ml.health_index``; simulator ground truth never reaches here.
+        """
         if phase == "HEALTHY":
             # A healthy machine still has a finite remaining life: invert the
-            # Weibull CDF at its streamed degradation level so the dashboard
-            # always shows an age-consistent RUL instead of a blank.
-            if degradation_level is None:
+            # Weibull CDF at the observed health index so the dashboard
+            # always shows a condition-consistent RUL instead of a blank.
+            if health_index is None:
                 return None
-            result = self._degradation_based_estimate(degradation_level)
-            result["method"] = "weibull_age"
+            result = self._degradation_based_estimate(health_index)
+            result["method"] = "weibull_health_index"
             result["fallback"] = True
             result["model_trained"] = self.model is not None
             return result
@@ -155,7 +189,7 @@ class RULPredictor:
             }
         if self.model is None:
             result = self._weibull_only_estimate(
-                features, emergency_stop_count, degradation_level
+                features, emergency_stop_count, health_index
             )
             result["method"] = "weibull_fallback"
             result["fallback"] = True
@@ -182,9 +216,9 @@ class RULPredictor:
         rul_smoothed = self._smooth_rul(rul_raw)
         # The model extrapolates badly outside its training distribution
         # (e.g. an injected fault on a young machine): cap by the physical
-        # bound implied by the observed degradation level.
-        if degradation_level is not None:
-            bound = self.degradation_rul_bound(degradation_level)
+        # bound implied by the observed health index.
+        if health_index is not None:
+            bound = self.degradation_rul_bound(health_index)
             if rul_smoothed > bound:
                 rul_smoothed = bound
                 self._last_smoothed_rul = bound
@@ -246,10 +280,10 @@ class RULPredictor:
         self,
         features: dict,
         emergency_stop_count: int,
-        degradation_level: float | None = None,
+        health_index: float | None = None,
     ) -> dict:
-        if degradation_level is not None:
-            return self._degradation_based_estimate(degradation_level)
+        if health_index is not None:
+            return self._degradation_based_estimate(health_index)
         z_scores = []
         for key, val in features.items():
             if "z_score" in key and val is not None:
@@ -469,35 +503,40 @@ class RULPredictor:
         from src.data_generator.machines import MACHINE_CONFIGS
         from src.database.models import SensorReading
         from src.ml.feature_engineering import compute_features
-        failed_readings = (
-            db.query(SensorReading)
-            .filter(
-                SensorReading.machine_id == machine_id,
-                SensorReading.machine_phase == "FAILED",
-            )
-            .order_by(SensorReading.timestamp.desc())
-            .limit(10)
+        # One training window per failure EVENT, labelled from its onset (the
+        # first FAILED reading after a non-FAILED one). Rows at or after the
+        # onset never enter training, and the window never reaches back past
+        # the previous event, so labels are not polluted by an earlier failure.
+        # A failure (trip) and its time are observable plant history.
+        phase_rows = (
+            db.query(SensorReading.timestamp, SensorReading.machine_phase)
+            .filter(SensorReading.machine_id == machine_id)
+            .order_by(SensorReading.timestamp.asc())
             .all()
         )
-        if len(failed_readings) < 1:
+        events = failure_events(phase_rows)[-MAX_TRAINING_EVENTS:]
+        if not events:
             logger.info(f"{machine_id}: No FAILED events found for RUL training")
             return None, None
         X_samples = []
         y_samples = []
-        for failed_reading in failed_readings:
-            failure_time = failed_reading.timestamp
+        groups: list[int] = []
+        for event_idx, (failure_time, window_floor) in enumerate(events):
             lookback_start = failure_time - timedelta(hours=24)
+            if window_floor is not None and window_floor > lookback_start:
+                lookback_start = window_floor
             readings = (
                 db.query(SensorReading)
                 .filter(
                     SensorReading.machine_id == machine_id,
-                    SensorReading.timestamp >= lookback_start,
-                    SensorReading.timestamp <= failure_time,
-                    SensorReading.upstream_effect == False,
+                    SensorReading.timestamp > lookback_start,
+                    SensorReading.timestamp < failure_time,
+                    SensorReading.upstream_effect == False,  # noqa: E712
                 )
                 .order_by(SensorReading.timestamp.asc())
                 .all()
             )
+            readings = [r for r in readings if r.machine_phase != "FAILED"]
             if len(readings) < 50:
                 continue
             df = pl.DataFrame({
@@ -524,6 +563,7 @@ class RULPredictor:
                     feature_vec = [row.get(f, 0.0) for f in self.feature_names]
                     X_samples.append(feature_vec)
                     y_samples.append(rul_hours)
+                    groups.append(event_idx)
                 except Exception as e:
                     logger.debug(f"Timestamp parse error: {e}")
                     continue
@@ -533,5 +573,8 @@ class RULPredictor:
         X = np.array(X_samples)
         y = np.array(y_samples)
         X = np.nan_to_num(X, nan=0.0)
-        logger.info(f"{machine_id}: Generated {len(X)} RUL training samples")
+        self.training_groups = np.array(groups)
+        logger.info(
+            f"{machine_id}: Generated {len(X)} RUL training samples from {len(set(groups))} failure events"
+        )
         return X, y

@@ -22,7 +22,7 @@ x-backend: &backend
 
 services:
   db:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.32.3-pg16  # pinned: "latest" can jump versions on a pull
     environment:
       POSTGRES_USER: pdm_user
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-pdm_dev_password}
@@ -88,7 +88,10 @@ services:
     depends_on:
       - api
     ports:
-      - "${HTTP_PORT:-80}:80"
+      # Loopback by default: Docker port publishing bypasses ufw, so a 0.0.0.0
+      # bind would expose the app directly. Set HTTP_BIND=0.0.0.0 only on a
+      # machine with no host reverse proxy in front.
+      - "${HTTP_BIND:-127.0.0.1}:${HTTP_PORT:-80}:80"
     restart: unless-stopped
 
 volumes:

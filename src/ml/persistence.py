@@ -80,7 +80,8 @@ def write_anomaly_log(
 
 
 def update_mhi(machine_id, phase, payload, det_result, rul_result, mhi_calc, buffers):
-    deg = payload.get("degradation_level", 0.0)
+    # Observable health index (src.ml.health_index), never simulator ground truth.
+    deg = payload.get("health_index") or 0.0
     recent_anomaly_count = 0
     recent_readings_count = 0
     if machine_id in buffers:

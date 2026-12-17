@@ -1,5 +1,7 @@
 import random
+import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import polars as pl
 import pytest
@@ -14,7 +16,7 @@ def trained_detector():
     det.explainer = None
     det.feature_names = []
     det._contamination = 0.05
-    det._model_path = "/tmp/shap_test_AC-201_anomaly.joblib"
+    det._model_path = str(Path(tempfile.gettempdir()) / "shap_test_AC-201_anomaly.joblib")
     now = datetime.utcnow()
     rows = []
     sensors = {

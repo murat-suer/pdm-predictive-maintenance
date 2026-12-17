@@ -13,6 +13,7 @@ import Card from '../components/Card'
 import Badge from '../components/Badge'
 import Button from '../components/Button'
 import Header from '../components/Header'
+import { DEMO_MACHINE } from '../components/DemoGuide'
 import { axisDefaults, tooltipDefaults, PALETTE } from '../components/charts/palette'
 import { apiPost } from '../api/client'
 import { useApi } from '../api/hooks'
@@ -552,6 +553,12 @@ export default function DecisionScreen() {
         <Card>
           <p className="text-text-secondary text-sm">{t('decision.noPending')}</p>
           <p className="text-text-tertiary text-xs mt-1">{t('decision.noPendingHint')}</p>
+          <Link
+            to={`/machines/${DEMO_MACHINE}#demo-controls`}
+            className="inline-block mt-3 rounded-md bg-info px-3 py-1.5 text-[13px] font-semibold text-white no-underline hover:opacity-90"
+          >
+            {t('decision.tryIt')}
+          </Link>
         </Card>
       </div>
     )

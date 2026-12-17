@@ -176,17 +176,17 @@ class TestPredictHealthy:
         )
         assert result is None
 
-    def test_degradation_level_yields_age_based_rul(self, predictor):
+    def test_health_index_yields_condition_based_rul(self, predictor):
         """A healthy machine with a known degradation level gets a finite,
         age-consistent RUL so dashboards never show a blank."""
         young = predictor.predict(
-            features={}, phase="HEALTHY", degradation_level=0.05
+            features={}, phase="HEALTHY", health_index=0.05
         )
         old = predictor.predict(
-            features={}, phase="HEALTHY", degradation_level=0.60
+            features={}, phase="HEALTHY", health_index=0.60
         )
         assert young is not None and old is not None
-        assert young["method"] == "weibull_age"
+        assert young["method"] == "weibull_health_index"
         assert young["fallback"] is True
         assert 0 < old["rul_hours"] < young["rul_hours"] <= predictor.eta
 

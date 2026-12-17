@@ -33,6 +33,17 @@ def with_retry(func):
     return retry_on_operational_error(func)
 
 
+def sqlalchemy_url(url: str) -> str:
+    """Pin the psycopg2 driver for bare ``postgresql://`` URLs.
+
+    SQLAlchemy 2.1 changed the default PostgreSQL driver to psycopg (v3); the
+    images install psycopg2-binary, so a bare URL would fail at startup.
+    """
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
 _engine: Engine | None = None
 _SessionLocal: sessionmaker | None = None
 
@@ -42,7 +53,7 @@ def get_engine() -> Engine:
     global _engine
     if _engine is None:
         _engine = create_engine(
-            settings.DATABASE_URL,
+            sqlalchemy_url(settings.DATABASE_URL),
             pool_size=settings.DB_POOL_SIZE,
             max_overflow=settings.DB_MAX_OVERFLOW,
             pool_pre_ping=True,

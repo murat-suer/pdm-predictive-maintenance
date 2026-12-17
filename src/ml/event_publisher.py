@@ -109,7 +109,8 @@ def publish_predicted_failure(
         return
     severity = "CRITICAL" if rul_hours < predictor._alarm_threshold_hours * 0.5 else "WARNING"
     top_sensor = det_result.get("top_contributing_sensor", "") or ""
-    degradation_level = float(payload.get("degradation_level", 0.0) or 0.0)
+    # Observable health index, stored in the legacy degradation_level column.
+    degradation_level = float(payload.get("health_index", 0.0) or 0.0)
     anomaly_score = float(det_result.get("anomaly_score", 0.0) or 0.0)
     try:
         anomaly_id = _write_rul_triggered_anomaly_log(
@@ -136,7 +137,7 @@ def publish_predicted_failure(
             "top_contributing_sensor": str(top_sensor),
             "severity": severity,
             "phase": payload.get("phase", "HEALTHY"),
-            "degradation_level": f"{degradation_level:.4f}",
+            "health_index": f"{degradation_level:.4f}",
             "rul_hours": f"{rul_hours:.2f}",
         },
         maxlen=10000,
